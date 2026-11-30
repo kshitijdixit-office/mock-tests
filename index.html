@@ -165,27 +165,30 @@ const loadPdfJs=()=>new Promise((ok,no)=>{if(window.pdfjsLib)return ok();const e
 const UPHTML=()=>`<div class="card" style="max-width:760px"><h3 style="padding-right:0">PDF2CBT: turn a mock paper PDF into a CBT test</h3>
 <p class="meta">Upload the question paper and its answer key. Both are read inside your browser and the full test is built automatically, with scoring from your answer key.</p>
 <label class="meta">Question paper (PDF, with selectable text)</label><input type="file" id="upq" accept="application/pdf" style="margin-bottom:14px">
-<label class="meta">Answer key (PDF or text file, e.g. “1. 3  2. 1 …” or “1-A 2-C …”)</label><input type="file" id="upk" accept="application/pdf,.txt,text/plain" style="margin-bottom:14px">
+<label class="meta">Answer key (PDF or text file, e.g. “1. 3  2. 1 …” or “1-A 2-C …”). Not needed if the paper already shows the answer after each question, like “Ans. (3)”</label><input type="file" id="upk" accept="application/pdf,.txt,text/plain" style="margin-bottom:14px">
 <label class="meta" style="display:block;margin-bottom:16px">Test name<input id="upn" value="My NEET Mock" style="width:100%;font:inherit;padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--sf);color:var(--tx)"></label>
 <button class="btn" id="upc">Convert to CBT</button><div id="upm" class="meta" style="margin-top:14px;white-space:pre-line"></div></div>`;
 async function readPdf(f){const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,pages=[];
  for(let i=1;i<=pdf.numPages;i++){const pg=await pdf.getPage(i),vp=pg.getViewport({scale:1}),tc=await pg.getTextContent();
   pages.push({pg,W:vp.width,H:vp.height,it:tc.items.filter(t=>t.str.trim()).map(t=>({s:t.str.trim(),x:t.transform[4],y:vp.height-t.transform[5]}))})}
  return pages}
-const QRE=/^(?:Q\.?\s*)?(\d{1,3})\s*[.)](?=\s|$)/;
-function findQuestions(pages){const ev=[];
- pages.forEach((P,pi)=>{const st=P.it.filter(t=>QRE.test(t.s)&&t.y>P.H*.05&&t.y<P.H*.95);
+const QRE=/^(?:(?:Q|Que|Ques|Question)\s*\.?\s*(\d{1,3})\s*[.):]?|(\d{1,3})\s*[.)])(?=\s|$)/;const qn=m=>+(m[1]||m[2]);
+function bands(pages){const cnt={},seen=[];pages.forEach((P,pi)=>{const L={};P.it.forEach(t=>{const k=Math.round(t.y/4);(L[k]=L[k]||[]).push(t)});seen[pi]=Object.values(L).map(a=>{const y=Math.max(...a.map(t=>t.y)),tx=a.sort((p,q)=>p.x-q.x).map(t=>t.s).join(' ').replace(/\d+/g,'#').replace(/\s+/g,' ').trim();return{y,k:tx+'@'+Math.round(y/8),tx,top:Math.min(...a.map(t=>t.y))-12}}).filter(l=>l.tx.length>3&&(l.y<P.H*.1||l.y>P.H*.88)&&!QRE.test(l.tx)&&!/^(?:Ans|Answer|Sol)/i.test(l.tx));new Set(seen[pi].map(l=>l.k)).forEach(t=>cnt[t]=(cnt[t]||0)+1)});
+ const rep=k=>pages.length>=3&&cnt[k]>=Math.max(3,pages.length*.4);
+ pages.forEach((P,pi)=>{const r=seen[pi].filter(l=>rep(l.k));const hd=r.filter(l=>l.y<P.H*.1),ft=r.filter(l=>l.y>P.H*.88);P.top=hd.length?Math.max(...hd.map(l=>l.y))+4:P.H*.05;P.bot=ft.length?Math.min(...ft.map(l=>l.top)):P.H*.95})}
+function findQuestions(pages){const ev=[];bands(pages);
+ pages.forEach((P,pi)=>{const st=P.it.filter(t=>QRE.test(t.s)&&t.y>P.top&&t.y<P.bot);
   P.two=st.filter(t=>t.x<P.W*.3).length>=2&&st.filter(t=>t.x>P.W*.42&&t.x<P.W*.6).length>=2;if(!P.two&&pi>0&&pages[pi-1].two&&st.length<4)P.two=true;
   const L={};P.it.forEach(t=>{const c=P.two&&t.x>=P.W/2?1:0,k=c+'|'+Math.round(t.y/3);(L[k]=L[k]||{c,y:t.y,a:[]}).a.push(t)});
-  Object.values(L).forEach(l=>{if(l.y<P.H*.05||l.y>P.H*.95)return;l.a.sort((a,b)=>a.x-b.x);const tx=l.a.map(t=>t.s).join(' '),cl=l.c?P.W/2:0;let m=tx.match(QRE);
-   if(m&&l.a[0].x-cl<P.W*.12)ev.push({p:pi,c:l.c,y:l.y,t:'q',n:+m[1]});
-   else if((m=tx.match(/^(?:Correct\s+)?(?:Answer|Ans)\b[\s.:\-–]*\(?\s*([1-4A-Da-d])\b/i)))ev.push({p:pi,c:l.c,y:l.y,t:'a',v:m[1]})})});
+  Object.values(L).forEach(l=>{if(l.y<P.top||l.y>P.bot)return;l.a.sort((a,b)=>a.x-b.x);const tx=l.a.map(t=>t.s).join(' '),cl=l.c?P.W/2:0;let m=tx.match(QRE);
+   if(m&&l.a[0].x-cl<P.W*.12)ev.push({p:pi,c:l.c,y:l.y,t:'q',n:qn(m)});
+   else if((m=tx.match(/^(?:Correct\s+)?(?:Answer|ANSWER|Ans|ANS)\b\.?\s*[:\-–]?\s*[(\[]?\s*([1-4A-Da-d])\b/)))ev.push({p:pi,c:l.c,y:l.y,t:'a',v:m[1]});else if(/^(?:(?:Correct\s+)?(?:Answer|ANSWER|Ans|ANS)\s*[.:\-–(\[]|(?:Sol|SOL|Solution|SOLUTION)\s*[.:\-–])/.test(tx))ev.push({p:pi,c:l.c,y:l.y,t:'x'})})});
  ev.sort((a,b)=>a.p-b.p||a.c-b.c||a.y-b.y);
  const regs={},ans={};let cur=0,open=false,pos=0;const push=(n,p,c,y0,y1)=>{if(y1-y0>6)(regs[n]=regs[n]||[]).push({p,c,y0,y1})};
- pages.forEach((P,pi)=>{const top=P.H*.05,bot=P.H*.95;for(let c=0;c<(P.two?2:1);c++){let start=top;
+ pages.forEach((P,pi)=>{const top=P.top,bot=P.bot;for(let c=0;c<(P.two?2:1);c++){let start=top;
   ev.filter(e=>e.p==pi&&e.c==c).forEach(e=>{
    if(e.t=='q'&&e.n==cur+1){if(open)push(cur,pi,c,start,e.y-12);cur=e.n;open=true;start=e.y-12}
-   else if(e.t=='a'&&open){push(cur,pi,c,start,e.y-10);ans[cur]=e.v;open=false}});
+   else if((e.t=='a'||e.t=='x')&&open){push(cur,pi,c,start,e.y-10);if(e.t=='a')ans[cur]=e.v;open=false}});
   if(open)push(cur,pi,c,start,bot)}});
  return{regs,ans,count:cur}}
 const keyIdx=v=>/[A-Da-d]/.test(v)?v.toUpperCase().charCodeAt(0)-65:+v-1;
@@ -199,15 +202,15 @@ async function renderRegs(pages,regs,tick){const S=2,cache={};const cv=async p=>
   for(const s of regs[n]){const P=pages[s.p],src=await cv(s.p),w=(P.two?P.W/2:P.W)*S,h=Math.round((s.y1-s.y0)*S);if(h<12)continue;const c=document.createElement('canvas');c.width=Math.round(w);c.height=h;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,h);g.drawImage(src,s.c?P.W/2*S:0,Math.max(0,s.y0*S),w,h,0,0,w,h);parts.push(c)}
   out[n]=parts.length?stitch(parts):null;tick(++k)}return out}
 async function convert(){const say=t=>{$('#upm').textContent=t};
- try{const f=$('#upq').files[0],kf=$('#upk').files[0];if(!f)return say('Choose the question paper PDF first.');if(!kf)return say('Choose the answer key (PDF or text file) as well.');
+ try{const f=$('#upq').files[0],kf=$('#upk').files[0];if(!f)return say('Choose the question paper PDF first.');
   say('Loading the PDF reader…');await loadPdfJs();say('Reading the PDF…');const pages=await readPdf(f);
-  const fq=findQuestions(pages);if(!fq.count)return say('I could not find numbered questions (1., 2., 3. …) in this PDF. It may be a scanned image, or the numbering may be in a different style.');
-  say('Reading the answer key…');const ktxt=await pdfText(kf),key=parseKey(ktxt,{});
+  const fq=findQuestions(pages);if(!fq.count)return say('I could not find numbered questions (like “1.”, “Q.1” or “Question 1”) in this PDF. It may be a scanned image with no selectable text, or the numbering may be in a different style.');const inl=Object.keys(fq.ans).length;if(!kf&&inl<fq.count*.5)return say('This paper does not include its answers, so please choose the answer key file as well.');
+  let ktxt='',key={};if(kf&&!(inl>=fq.count*.5&&kf.name==f.name&&kf.size==f.size)){say('Reading the answer key…');ktxt=await pdfText(kf);key=parseKey(ktxt,{})}
   if(!Object.keys(key).length&&!Object.keys(fq.ans).length)return say('I could not read any answers from the answer key. Use a text-based PDF or text file with entries like “1. 3” or “1-A”.');
   const lab=/\d{1,3}\s*[.:\-–—=)]?\s*\(?\s*[A-Da-d]\s*\)?(?=[\s,;.]|$)/.test(ktxt)?'ABCD':'';
   const need=Object.keys(fq.regs).map(Number).sort((a,b)=>a-b);
   const imgs=await renderRegs(pages,fq.regs,k=>say('Building question '+k+' of '+need.length+'…'));
-  const items=[];need.forEach(n=>{if(!imgs[n])return;const a=key[n]!=null?key[n]:fq.ans[n]!=null?keyIdx(fq.ans[n]):-1;
+  const items=[];need.forEach(n=>{if(!imgs[n])return;const a=fq.ans[n]!=null&&inl>=fq.count*.5?keyIdx(fq.ans[n]):key[n]!=null?key[n]:fq.ans[n]!=null?keyIdx(fq.ans[n]):-1;
    items.push(a>=0&&a<4?{q:imgs[n],a:[a],da:lab?'ABCD'[a]:a+1}:{q:imgs[n],a:[],da:'not in key',ai:true,st:'fail'})});
   items.forEach((it,i)=>it.n=i+1);const N=items.length;if(!N)return say('No usable questions were built.');
   const sp=N==180?[45,45,45,45]:[0,1,2,3].map(i=>Math.floor(N/4)+(i<N%4?1:0)),miss=items.filter(x=>x.ai).length;
